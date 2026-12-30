@@ -8,3 +8,9 @@ dist
 .env.*
 !.env.example
 data/
+__pycache__/
+*.pyc
+.wrangler/
+.dev.vars
+worker/.dev.vars
+worker/.wrangler/

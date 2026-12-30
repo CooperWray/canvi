@@ -1,0 +1,43 @@
+body {
+  margin: 0;
+  padding: 16px;
+  width: 280px;
+  font: 14px/1.4 Outfit, system-ui, sans-serif;
+  color: #1b1b1b;
+  background: #fffdf8;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+button {
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: #8a6a12;
+  color: white;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+.hint {
+  color: #5c5648;
+  font-size: 12px;
+}
+
+label {
+  display: block;
+  margin: 0 0 12px;
+}
+
+input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  box-sizing: border-box;
+}

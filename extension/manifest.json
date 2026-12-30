@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Canvi Canvas bridge",
+  "version": "0.1.0",
+  "description": "Read-only sync of UCSB Canvas and Gradescope using your signed-in Chrome session. No Canvas API token.",
+  "permissions": ["storage", "alarms", "tabs"],
+  "host_permissions": [
+    "https://canvas.ucsb.edu/*",
+    "https://www.gradescope.com/*",
+    "https://gradescope.com/*"
+  ],
+  "optional_host_permissions": ["https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Canvi"
+  },
+  "options_page": "options.html",
+  "content_scripts": [
+    {
+      "matches": ["https://canvas.ucsb.edu/*"],
+      "js": ["content-canvas.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.gradescope.com/*", "https://gradescope.com/*"],
+      "js": ["content-gradescope.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "canvas-collect.js",
+        "gradescope-collect.js",
+        "read-get.js"
+      ],
+      "matches": [
+        "https://canvas.ucsb.edu/*",
+        "https://www.gradescope.com/*",
+        "https://gradescope.com/*"
+      ]
+    }
+  ]
+}
