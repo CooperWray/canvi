@@ -1,0 +1,5 @@
+{
+  "workerUrl": "https://canvi-bridge.example.workers.dev",
+  "token": "replace-with-the-same-token-as-the-worker-secret",
+  "schoolDir": "~/School"
+}

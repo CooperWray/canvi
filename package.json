@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test server/*.test.mjs src/settings/*.test.mjs src/calendar/*.test.mjs src/dashboard/*.test.mjs src/gradescope/*.test.mjs"
+    "test": "node --test server/*.test.mjs src/settings/*.test.mjs src/calendar/*.test.mjs src/dashboard/*.test.mjs src/gradescope/*.test.mjs worker/test/*.test.mjs extension/*.test.mjs && python3 sync/test_sync.py",
+    "lint": "node scripts/lint-connector.mjs",
+    "typecheck": "tsc -p connector/tsconfig.json --pretty false"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",

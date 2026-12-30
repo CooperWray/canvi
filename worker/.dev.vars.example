@@ -1,0 +1,2 @@
+# Copy to worker/.dev.vars for local wrangler only. Never commit real values.
+CANVI_TOKEN=replace-with-a-long-random-placeholder
