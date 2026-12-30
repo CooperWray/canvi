@@ -9,7 +9,7 @@ import {
   listGradescope,
 } from "./query.js";
 import {
-  getFileBytes,
+  getFileObject,
   getFileRecord,
   readFileIndex,
   readLatestSnapshot,
@@ -34,7 +34,8 @@ function corsHeaders(request) {
   if (!origin.startsWith("chrome-extension://")) return {};
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+    "Access-Control-Allow-Headers":
+      "Authorization, Content-Type, MCP-Protocol-Version, X-Canvi-Course-Id, X-Canvi-Course-Name, X-Canvi-Display-Name, X-Canvi-Updated-At, X-Canvi-Kind",
     "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS",
     Vary: "Origin",
   };
@@ -112,7 +113,9 @@ async function handleRest(request, env, url) {
   }
 
   if (url.pathname === "/v1/whats-new" && request.method === "GET") {
-    return json(await whatsNew(kv, query(url, "since")));
+    const since = query(url, "since");
+    if (since && !Number.isFinite(Date.parse(since))) return json({ error: "invalid_since" }, 400);
+    return json(await whatsNew(kv, since));
   }
 
   if (url.pathname === "/v1/files" && request.method === "GET") {
@@ -124,6 +127,8 @@ async function handleRest(request, env, url) {
   if (fileMatch && request.method === "PUT") {
     const fileId = decodeURIComponent(fileMatch[1]);
     if (!validFileId(fileId)) return json({ error: "invalid_file" }, 400);
+    const length = Number(request.headers.get("content-length") || "0");
+    if (Number.isFinite(length) && length > 20_000_000) return json({ error: "file_too_large" }, 413);
     const bytes = new Uint8Array(await request.arrayBuffer());
     try {
       const record = await saveFile(kv, env.FILES, fileId, bytes, {
@@ -145,14 +150,17 @@ async function handleRest(request, env, url) {
 
   if (fileMatch && request.method === "GET") {
     const fileId = decodeURIComponent(fileMatch[1]);
+    if (!validFileId(fileId)) return json({ error: "invalid_file" }, 400);
     const record = await getFileRecord(kv, fileId);
-    const bytes = await getFileBytes(env.FILES, fileId);
-    if (!record || !bytes) return json({ error: "not_found" }, 404);
-    return new Response(bytes, {
+    const object = await getFileObject(env.FILES, fileId);
+    if (!record || !object) return json({ error: "not_found" }, 404);
+    const filename = String(record.displayName || `${fileId}.pdf`).replace(/[\r\n"]+/g, "");
+    const body = object.body ?? (await object.arrayBuffer());
+    return new Response(body, {
       status: 200,
       headers: {
-        "Content-Type": record.contentType || "application/pdf",
-        "Content-Disposition": `attachment; filename="${record.displayName.replace(/"/g, "")}"`,
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${filename}"`,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "X-Canvi-Course-Id": record.courseId || "",

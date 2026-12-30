@@ -165,6 +165,70 @@ class SyncTests(unittest.TestCase):
     def test_pdf_extractor_reads_literal_strings(self):
         self.assertIn("Hello lecture", extract_pdf_text_bytes(MINIMAL_PDF))
 
+    def test_downloads_uploaded_file_missed_by_whats_new(self):
+        config = {
+            "workerUrl": "https://canvi-bridge.example.workers.dev",
+            "token": "test-token-placeholder-not-a-secret",
+            "schoolDir": str(self.school),
+        }
+        canvi_sync.sync(config=config, opener=self.opener, now="2026-03-02T07:00:00Z")
+
+        def later_opener(request, timeout=60):
+            url = request.full_url
+            if "/v1/whats-new" in url:
+                payload = {
+                    "diff": {
+                        "files": {
+                            "added": [
+                                {
+                                    "id": "43",
+                                    "courseName": "Biology",
+                                    "displayName": "lecture-2.pdf",
+                                    "updatedAt": "2026-03-05T08:00:00.000Z",
+                                }
+                            ],
+                            "changed": [],
+                        }
+                    }
+                }
+                return FakeResponse(json.dumps(payload).encode("utf-8"))
+            if url.endswith("/v1/files"):
+                payload = {
+                    "uploaded": [
+                        {
+                            "id": "41",
+                            "courseName": "Biology",
+                            "displayName": "lecture-1.pdf",
+                            "updatedAt": "2026-03-01T08:00:00.000Z",
+                        },
+                        {
+                            "id": "42",
+                            "courseName": "Biology",
+                            "displayName": "hw-1.pdf",
+                            "updatedAt": "2026-03-05T08:00:00.000Z",
+                        },
+                        {
+                            "id": "43",
+                            "courseName": "Biology",
+                            "displayName": "lecture-2.pdf",
+                            "updatedAt": "2026-03-05T08:00:00.000Z",
+                        },
+                    ]
+                }
+                return FakeResponse(json.dumps(payload).encode("utf-8"))
+            if url.endswith("/v1/files/42") or url.endswith("/v1/files/43"):
+                return FakeResponse(MINIMAL_PDF)
+            raise AssertionError(url)
+
+        result = canvi_sync.sync(config=config, opener=later_opener, now="2026-03-05T07:00:00Z")
+        self.assertEqual(result["downloaded"], 2)
+        self.assertTrue((self.school / "Biology" / "hw-1.pdf").is_file())
+        self.assertTrue((self.school / "Biology" / "lecture-2.pdf").is_file())
+
+    def test_safe_name_blocks_parent_directory_segments(self):
+        self.assertEqual(canvi_sync.safe_name("..", "Unknown"), "Unknown")
+        self.assertNotIn("..", canvi_sync.safe_name("../etc", "file"))
+
     def test_config_reads_file_outside_repo(self):
         (self.config_dir / "config.json").write_text(
             json.dumps(

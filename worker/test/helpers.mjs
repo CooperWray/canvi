@@ -30,6 +30,7 @@ export function memoryR2() {
       if (!map.has(key)) return null;
       const bytes = map.get(key);
       return {
+        body: bytes,
         async arrayBuffer() {
           return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
         },

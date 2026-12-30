@@ -25,6 +25,46 @@ export function validFileId(value) {
   return typeof value === "string" && /^[A-Za-z0-9._:-]{1,120}$/.test(value);
 }
 
+function capList(value, max) {
+  return Array.isArray(value) ? value.slice(0, max) : [];
+}
+
+function courseIdSet(value) {
+  return new Set((Array.isArray(value) ? value : []).map((id) => String(id)).filter((id) => /^[0-9]+$/.test(id)));
+}
+
+function keepCourseRows(previous, next, failed) {
+  const kept = (Array.isArray(previous) ? previous : []).filter((item) => failed.has(String(item?.courseId ?? "")));
+  const fresh = (Array.isArray(next) ? next : []).filter((item) => !failed.has(String(item?.courseId ?? "")));
+  return [...fresh, ...kept];
+}
+
+export function mergePartialSnapshot(previous, incoming) {
+  const failed = courseIdSet(incoming?.canvas?.failedCourseIds);
+  const gradescopeUnavailable = incoming?.gradescope?.unavailable === true;
+  if (!failed.size && !gradescopeUnavailable) return incoming;
+  const prev = previous && typeof previous === "object" ? previous : emptySnapshot();
+  return {
+    ...incoming,
+    partial: true,
+    canvas: {
+      ...incoming.canvas,
+      assignments: keepCourseRows(prev.canvas?.assignments, incoming.canvas?.assignments, failed),
+      announcements: keepCourseRows(prev.canvas?.announcements, incoming.canvas?.announcements, failed),
+      files: keepCourseRows(prev.canvas?.files, incoming.canvas?.files, failed),
+      modules: keepCourseRows(prev.canvas?.modules, incoming.canvas?.modules, failed),
+      grades: keepCourseRows(prev.canvas?.grades, incoming.canvas?.grades, failed),
+    },
+    gradescope: gradescopeUnavailable
+      ? {
+          courses: Array.isArray(prev.gradescope?.courses) ? prev.gradescope.courses : [],
+          assignments: Array.isArray(prev.gradescope?.assignments) ? prev.gradescope.assignments : [],
+          unavailable: true,
+        }
+      : incoming.gradescope,
+  };
+}
+
 export function normalizeSnapshot(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw Object.assign(new Error("invalid_snapshot"), { code: "invalid_snapshot" });
@@ -35,18 +75,22 @@ export function normalizeSnapshot(input) {
   return {
     capturedAt,
     source: "canvi-extension",
+    partial: input.partial === true || canvas.partial === true || gradescope.unavailable === true,
     canvas: {
       origin: "https://canvas.ucsb.edu",
-      courses: Array.isArray(canvas.courses) ? canvas.courses : [],
-      assignments: Array.isArray(canvas.assignments) ? canvas.assignments : [],
-      announcements: Array.isArray(canvas.announcements) ? canvas.announcements : [],
-      files: Array.isArray(canvas.files) ? canvas.files : [],
-      modules: Array.isArray(canvas.modules) ? canvas.modules : [],
-      grades: Array.isArray(canvas.grades) ? canvas.grades : [],
+      courses: capList(canvas.courses, 80),
+      assignments: capList(canvas.assignments, 2000),
+      announcements: capList(canvas.announcements, 1000),
+      files: capList(canvas.files, 2000),
+      modules: capList(canvas.modules, 1000),
+      grades: capList(canvas.grades, 80),
+      failedCourseIds: [...courseIdSet(canvas.failedCourseIds)],
+      partial: canvas.partial === true,
     },
     gradescope: {
-      courses: Array.isArray(gradescope.courses) ? gradescope.courses : [],
-      assignments: Array.isArray(gradescope.assignments) ? gradescope.assignments : [],
+      courses: capList(gradescope.courses, 80),
+      assignments: capList(gradescope.assignments, 2000),
+      unavailable: gradescope.unavailable === true,
     },
   };
 }
@@ -83,7 +127,9 @@ export async function snapshotAtOrBefore(kv, since) {
 }
 
 export async function saveSnapshot(kv, input) {
-  const snapshot = normalizeSnapshot(input);
+  const incoming = normalizeSnapshot(input);
+  const previous = await readLatestSnapshot(kv);
+  const snapshot = mergePartialSnapshot(previous, incoming);
   const encoded = JSON.stringify(snapshot);
   if (encoded.length > MAX_SNAPSHOT_BYTES) {
     throw Object.assign(new Error("snapshot_too_large"), { code: "snapshot_too_large" });
@@ -130,12 +176,16 @@ export async function saveFile(kv, bucket, fileId, bytes, meta = {}) {
   if (body.byteLength > MAX_FILE_BYTES) {
     throw Object.assign(new Error("file_too_large"), { code: "file_too_large" });
   }
+  if (body.byteLength < 5 || String.fromCharCode(body[0], body[1], body[2], body[3], body[4]) !== "%PDF-") {
+    throw Object.assign(new Error("invalid_file"), { code: "invalid_file" });
+  }
+  const safeName = typeof meta.displayName === "string" ? meta.displayName.replace(/[\r\n"]+/g, " ").trim().slice(0, 240) : "";
   const record = {
     id: fileId,
-    courseId: typeof meta.courseId === "string" ? meta.courseId : "",
-    courseName: typeof meta.courseName === "string" ? meta.courseName.slice(0, 180) : "",
-    displayName: typeof meta.displayName === "string" ? meta.displayName.slice(0, 240) : `${fileId}.pdf`,
-    contentType: typeof meta.contentType === "string" ? meta.contentType.slice(0, 120) : "application/pdf",
+    courseId: typeof meta.courseId === "string" && /^[0-9]+$/.test(meta.courseId) ? meta.courseId : "",
+    courseName: typeof meta.courseName === "string" ? meta.courseName.replace(/[\r\n]+/g, " ").slice(0, 180) : "",
+    displayName: safeName || `${fileId}.pdf`,
+    contentType: "application/pdf",
     size: body.byteLength,
     updatedAt: isoOrNull(meta.updatedAt) || new Date().toISOString(),
     kind: meta.kind === "homework" ? "homework" : "lecture",
@@ -163,9 +213,13 @@ export async function getFileRecord(kv, fileId) {
   return index.find((entry) => entry.id === fileId) || null;
 }
 
-export async function getFileBytes(bucket, fileId) {
+export async function getFileObject(bucket, fileId) {
   if (!bucket || !validFileId(fileId)) return null;
-  const object = await bucket.get(fileObjectKey(fileId));
+  return bucket.get(fileObjectKey(fileId));
+}
+
+export async function getFileBytes(bucket, fileId) {
+  const object = await getFileObject(bucket, fileId);
   if (!object) return null;
   const buffer = await object.arrayBuffer();
   return new Uint8Array(buffer);

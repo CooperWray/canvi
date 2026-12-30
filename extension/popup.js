@@ -2,8 +2,12 @@ const statusEl = document.getElementById("status");
 const button = document.getElementById("sync");
 
 function render(status) {
-  if (status?.lastSyncError) {
+  if (status?.lastSyncError && status.lastSyncError !== "partial") {
     statusEl.textContent = `Last sync failed: ${status.lastSyncError}`;
+    return;
+  }
+  if (status?.lastSyncError === "partial" && status?.lastSyncAt) {
+    statusEl.textContent = `Last sync ${status.lastSyncAt} was partial. Open Canvas and Gradescope, then sync again.`;
     return;
   }
   if (status?.lastSyncAt) {

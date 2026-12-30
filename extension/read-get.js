@@ -5,13 +5,20 @@ function allowedOrigin(url) {
   return url.origin === CANVAS_ORIGIN || GRADESCOPE_ORIGINS.has(url.origin);
 }
 
-export async function readGet(url, { accept = "*/*", fetchImpl = fetch } = {}) {
+function fail(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+function classifyStatus(status) {
+  if (status === 401) throw fail("signed_out");
+  if (status === 403) throw fail("forbidden");
+  if (status === 429) throw fail("rate_limited");
+  if (status >= 500) throw fail("canvas_error");
+}
+
+export async function readGet(url, { accept = "*/*", fetchImpl = fetch, allowOffOriginBody = false } = {}) {
   const parsed = new URL(url, CANVAS_ORIGIN);
-  if (!allowedOrigin(parsed)) {
-    const error = new Error("blocked_origin");
-    error.code = "blocked_origin";
-    throw error;
-  }
+  if (!allowedOrigin(parsed)) throw fail("blocked_origin");
   const response = await fetchImpl(parsed.toString(), {
     method: "GET",
     credentials: "include",
@@ -19,12 +26,21 @@ export async function readGet(url, { accept = "*/*", fetchImpl = fetch } = {}) {
     headers: { accept },
   });
   const finalUrl = new URL(response.url || parsed.toString());
-  if (!allowedOrigin(finalUrl) && finalUrl.origin !== parsed.origin) {
-    const error = new Error("blocked_redirect");
-    error.code = "blocked_redirect";
-    throw error;
+  if (!allowOffOriginBody && !allowedOrigin(finalUrl) && finalUrl.origin !== parsed.origin) {
+    throw fail("blocked_redirect");
   }
+  classifyStatus(response.status);
   return response;
+}
+
+export async function readCanvasFile(url, { fetchImpl = fetch } = {}) {
+  const parsed = new URL(url, CANVAS_ORIGIN);
+  if (parsed.origin !== CANVAS_ORIGIN) throw fail("blocked_origin");
+  return readGet(parsed.toString(), {
+    accept: "application/pdf,*/*",
+    fetchImpl,
+    allowOffOriginBody: true,
+  });
 }
 
 export function nextLink(header, origin) {
@@ -48,21 +64,22 @@ export async function canvasList(path, { origin = CANVAS_ORIGIN, fetchImpl = fet
   let url = new URL(path, origin);
   if (url.origin !== origin) return items;
   if (!url.searchParams.has("per_page")) url.searchParams.set("per_page", "50");
+  let truncated = false;
   for (let page = 0; page < maxPages; page += 1) {
     if (url.origin !== origin) break;
     const response = await readGet(url.toString(), { accept: "application/json", fetchImpl });
-    if (response.status === 401 || response.status === 403) {
-      const error = new Error("signed_out");
-      error.code = "signed_out";
-      throw error;
-    }
     if (!response.ok) break;
     const body = await response.json();
     if (Array.isArray(body)) items.push(...body);
     const next = nextLink(response.headers.get("link") || response.headers.get("Link"), origin);
     if (!next) break;
+    if (page === maxPages - 1) {
+      truncated = true;
+      break;
+    }
     url = new URL(next);
   }
+  items.truncated = truncated;
   return items;
 }
 

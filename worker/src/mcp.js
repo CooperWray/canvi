@@ -2,6 +2,8 @@ import { listAnnouncements, listAssignments, listCourses, listFiles, listGrades,
 import { getFileRecord, readFileIndex, readLatestSnapshot, whatsNew } from "./store.js";
 
 const PROTOCOL = "2025-03-26";
+const SUPPORTED_PROTOCOLS = new Set(["2025-03-26", "2024-11-05"]);
+const MAX_MCP_BYTES = 256_000;
 
 export const TOOLS = [
   {
@@ -123,8 +125,9 @@ export async function handleMcpMessage(env, message) {
   const { id, method, params } = message;
   if (method === "notifications/initialized" || method === "notifications/cancelled") return null;
   if (method === "initialize") {
+    const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion : PROTOCOL;
     return rpcResult(id, {
-      protocolVersion: PROTOCOL,
+      protocolVersion: SUPPORTED_PROTOCOLS.has(requested) ? requested : PROTOCOL,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: "canvi", version: "0.1.0" },
     });
@@ -156,9 +159,17 @@ export async function handleMcpHttp(request, env) {
   if (request.method !== "POST") {
     return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
   }
+  const length = Number(request.headers.get("content-length") || "0");
+  if (Number.isFinite(length) && length > MAX_MCP_BYTES) {
+    return Response.json(rpcError(null, -32600, "Request too large"), { status: 413 });
+  }
   let payload;
   try {
-    payload = await request.json();
+    const text = await request.text();
+    if (text.length > MAX_MCP_BYTES) {
+      return Response.json(rpcError(null, -32600, "Request too large"), { status: 413 });
+    }
+    payload = JSON.parse(text);
   } catch {
     return Response.json(rpcError(null, -32700, "Parse error"), { status: 400 });
   }

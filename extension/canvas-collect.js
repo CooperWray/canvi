@@ -1,4 +1,4 @@
-import { CANVAS_ORIGIN, canvasList, readGet } from "./read-get.js";
+import { CANVAS_ORIGIN, canvasList, readCanvasFile } from "./read-get.js";
 
 function text(value, max = 240) {
   return String(value ?? "")
@@ -42,13 +42,34 @@ function fileKind(name) {
   return "lecture";
 }
 
+function isAuthFailure(error) {
+  return error?.code === "signed_out" || error?.code === "rate_limited" || error?.code === "canvas_error";
+}
+
+async function moduleItems(courseId, module, fetchImpl) {
+  if (Array.isArray(module.items) && module.items.length) return module.items;
+  const moduleId = idOf(module?.id);
+  if (!moduleId) return [];
+  return canvasList(`/api/v1/courses/${courseId}/modules/${moduleId}/items?per_page=50`, { fetchImpl });
+}
+
 export async function collectCanvas({ fetchImpl = fetch } = {}) {
-  const coursesRaw = await canvasList(
-    "/api/v1/courses?enrollment_state=active&state[]=available&include[]=total_scores&include[]=term&per_page=50",
-    { fetchImpl },
-  );
+  let coursesRaw;
+  try {
+    coursesRaw = await canvasList(
+      "/api/v1/courses?enrollment_state=active&state[]=available&include[]=total_scores&include[]=term&per_page=50",
+      { fetchImpl },
+    );
+  } catch (error) {
+    if (error?.code === "forbidden") {
+      throw Object.assign(new Error("signed_out"), { code: "signed_out" });
+    }
+    throw error;
+  }
   const courses = [];
   const grades = [];
+  const failedCourseIds = [];
+  let partial = Boolean(coursesRaw.truncated);
   for (const course of coursesRaw) {
     const id = idOf(course?.id);
     if (!id) continue;
@@ -81,31 +102,43 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
 
   for (const course of courses) {
     contextCodes.push(`course_${course.id}`);
-    const assignmentRows = await canvasList(
-      `/api/v1/courses/${course.id}/assignments?include[]=submission&order_by=due_at&per_page=50`,
-      { fetchImpl },
-    );
-    for (const assignment of assignmentRows) {
-      const assignmentId = idOf(assignment?.id);
-      if (!assignmentId) continue;
-      if (assignment.published === false || assignment.workflow_state === "unpublished") continue;
-      assignments.push({
-        id: `${course.id}:${assignmentId}`,
-        assignmentId,
-        courseId: course.id,
-        courseName: course.name,
-        name: text(assignment.name),
-        dueAt: iso(assignment.due_at),
-        pointsPossible: assignment.points_possible ?? null,
-        score: assignment?.submission?.score ?? null,
-        workflowState: assignment?.submission?.workflow_state || assignment.workflow_state || "",
-        submitted: submitted(assignment),
-        htmlUrl: typeof assignment.html_url === "string" ? assignment.html_url : `${CANVAS_ORIGIN}/courses/${course.id}/assignments/${assignmentId}`,
-      });
+    try {
+      const assignmentRows = await canvasList(
+        `/api/v1/courses/${course.id}/assignments?include[]=submission&order_by=due_at&per_page=50`,
+        { fetchImpl },
+      );
+      if (assignmentRows.truncated) partial = true;
+      for (const assignment of assignmentRows) {
+        const assignmentId = idOf(assignment?.id);
+        if (!assignmentId) continue;
+        if (assignment.published === false || assignment.workflow_state === "unpublished") continue;
+        assignments.push({
+          id: `${course.id}:${assignmentId}`,
+          assignmentId,
+          courseId: course.id,
+          courseName: course.name,
+          name: text(assignment.name),
+          dueAt: iso(assignment.due_at),
+          pointsPossible: assignment.points_possible ?? null,
+          score: assignment?.submission?.score ?? null,
+          workflowState: assignment?.submission?.workflow_state || assignment.workflow_state || "",
+          submitted: submitted(assignment),
+          htmlUrl:
+            typeof assignment.html_url === "string"
+              ? assignment.html_url
+              : `${CANVAS_ORIGIN}/courses/${course.id}/assignments/${assignmentId}`,
+        });
+      }
+    } catch (error) {
+      if (isAuthFailure(error) || error?.code === "signed_out") throw error;
+      failedCourseIds.push(course.id);
+      partial = true;
+      continue;
     }
 
     try {
       const fileRows = await canvasList(`/api/v1/courses/${course.id}/files?per_page=50`, { fetchImpl });
+      if (fileRows.truncated) partial = true;
       for (const file of fileRows) {
         const fileId = idOf(file?.id);
         if (!fileId) continue;
@@ -123,16 +156,19 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
         });
       }
     } catch (error) {
-      if (error?.code === "signed_out") throw error;
+      if (isAuthFailure(error)) throw error;
+      partial = true;
     }
 
     try {
       const moduleRows = await canvasList(`/api/v1/courses/${course.id}/modules?include[]=items&per_page=50`, { fetchImpl });
+      if (moduleRows.truncated) partial = true;
       for (const module of moduleRows) {
         const moduleId = idOf(module?.id);
         if (!moduleId) continue;
         const items = [];
-        for (const item of Array.isArray(module.items) ? module.items : []) {
+        const rawItems = await moduleItems(course.id, module, fetchImpl);
+        for (const item of Array.isArray(rawItems) ? rawItems : []) {
           items.push({
             id: idOf(item?.id) || text(item?.id, 40),
             title: text(item?.title),
@@ -141,16 +177,17 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
             htmlUrl: typeof item?.html_url === "string" ? item.html_url : "",
           });
           if (item?.type === "File" && item?.content_id && !files.some((file) => file.id === String(item.content_id))) {
+            const title = text(item.title, 240);
             files.push({
               id: String(item.content_id),
               courseId: course.id,
               courseName: course.name,
-              displayName: text(item.title, 240),
-              contentType: "application/pdf",
+              displayName: title,
+              contentType: title.toLowerCase().endsWith(".pdf") ? "application/pdf" : "",
               size: 0,
               updatedAt: null,
               url: `${CANVAS_ORIGIN}/files/${item.content_id}/download?download_frd=1`,
-              pdf: String(item.title || "").toLowerCase().endsWith(".pdf") || true,
+              pdf: title.toLowerCase().endsWith(".pdf") || !title.includes("."),
               kind: fileKind(item.title),
             });
           }
@@ -163,7 +200,8 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
         });
       }
     } catch (error) {
-      if (error?.code === "signed_out") throw error;
+      if (isAuthFailure(error)) throw error;
+      partial = true;
     }
   }
 
@@ -179,6 +217,7 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
       for (const code of contextCodes.slice(i, i + 10)) params.append("context_codes[]", code);
       try {
         const rows = await canvasList(`/api/v1/announcements?${params}`, { fetchImpl });
+        if (rows.truncated) partial = true;
         for (const row of rows) {
           const announcementId = idOf(row?.id);
           if (!announcementId) continue;
@@ -193,12 +232,23 @@ export async function collectCanvas({ fetchImpl = fetch } = {}) {
           });
         }
       } catch (error) {
-        if (error?.code === "signed_out") throw error;
+        if (isAuthFailure(error)) throw error;
+        partial = true;
       }
     }
   }
 
-  return { origin: CANVAS_ORIGIN, courses, assignments, announcements, files, modules, grades };
+  return {
+    origin: CANVAS_ORIGIN,
+    courses,
+    assignments,
+    announcements,
+    files,
+    modules,
+    grades,
+    partial,
+    failedCourseIds: [...new Set(failedCourseIds)],
+  };
 }
 
 export async function downloadCanvasPdf(file, { fetchImpl = fetch, maxBytes = 15_000_000 } = {}) {
@@ -215,7 +265,13 @@ export async function downloadCanvasPdf(file, { fetchImpl = fetch, maxBytes = 15
       continue;
     }
     if (url.origin !== CANVAS_ORIGIN) continue;
-    const response = await readGet(url.toString(), { accept: "application/pdf,*/*", fetchImpl });
+    let response;
+    try {
+      response = await readCanvasFile(url.toString(), { fetchImpl });
+    } catch (error) {
+      if (error?.code === "signed_out" || error?.code === "rate_limited") throw error;
+      continue;
+    }
     if (!response.ok) continue;
     const buffer = await response.arrayBuffer();
     if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) continue;

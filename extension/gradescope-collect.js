@@ -73,12 +73,42 @@ export function parseGradescopeAssignments(html, course) {
       htmlUrl: `${ORIGIN}/courses/${course.id}/assignments/${assignmentId}`,
     });
   }
+  if (!assignments.length) {
+    const links = source.matchAll(/href="\/courses\/(\d+)\/assignments\/(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/gi);
+    for (const link of links) {
+      const assignmentId = link[2];
+      if (seen.has(assignmentId)) continue;
+      seen.add(assignmentId);
+      assignments.push({
+        id: `${course.id}:${assignmentId}`,
+        assignmentId,
+        courseId: course.id,
+        courseName: course.name,
+        name: text(decode(link[3])),
+        status: "",
+        score: null,
+        maxScore: null,
+        dueAt: null,
+        htmlUrl: `${ORIGIN}/courses/${course.id}/assignments/${assignmentId}`,
+      });
+    }
+  }
   return assignments;
 }
 
 export async function collectGradescope({ fetchImpl = fetch } = {}) {
-  const home = await readGet(`${ORIGIN}/`, { accept: "text/html", fetchImpl });
-  if (home.status === 401 || home.status === 403 || /sign[_ ]?in|log[_ ]?in/i.test(home.url || "")) {
+  let home;
+  try {
+    home = await readGet(`${ORIGIN}/`, { accept: "text/html", fetchImpl });
+  } catch (error) {
+    if (error?.code === "forbidden") {
+      const signedOut = new Error("signed_out");
+      signedOut.code = "signed_out";
+      throw signedOut;
+    }
+    throw error;
+  }
+  if (/sign[_ ]?in|log[_ ]?in/i.test(home.url || "")) {
     const error = new Error("signed_out");
     error.code = "signed_out";
     throw error;
@@ -92,7 +122,13 @@ export async function collectGradescope({ fetchImpl = fetch } = {}) {
   const courses = parseGradescopeCourses(html);
   const assignments = [];
   for (const course of courses.slice(0, 30)) {
-    const page = await readGet(`${ORIGIN}/courses/${course.id}`, { accept: "text/html", fetchImpl });
+    let page;
+    try {
+      page = await readGet(`${ORIGIN}/courses/${course.id}`, { accept: "text/html", fetchImpl });
+    } catch (error) {
+      if (error?.code === "rate_limited" || error?.code === "signed_out") throw error;
+      continue;
+    }
     if (!page.ok) continue;
     assignments.push(...parseGradescopeAssignments(await page.text(), course));
   }

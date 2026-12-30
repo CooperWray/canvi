@@ -48,3 +48,8 @@ test("a matching bearer token can read health", async () => {
   const body = await response.json();
   assert.equal(body.ok, true);
 });
+
+test("file proxy rejects a missing bearer token", async () => {
+  const response = await handleRequest(new Request("https://example.workers.dev/v1/files/41"), testEnv());
+  assert.equal(response.status, 401);
+});

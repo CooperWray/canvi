@@ -99,7 +99,18 @@ def save_state(state: dict[str, Any]) -> None:
 
 def safe_name(value: str, fallback: str) -> str:
     cleaned = re.sub(r"[^\w.\- ()]+", "_", value or "", flags=re.U).strip(" ._")
+    cleaned = cleaned.replace("..", "_")
+    if cleaned in {"", ".", ".."}:
+        return fallback
     return cleaned[:120] or fallback
+
+
+def under_school(school: Path, path: Path) -> Path:
+    root = school.expanduser().resolve()
+    resolved = path.expanduser().resolve()
+    if resolved != root and root not in resolved.parents:
+        raise RuntimeError("path_escape")
+    return resolved
 
 
 def request_json(url: str, token: str, opener: Callable[..., Any] | None = None) -> Any:
@@ -168,7 +179,7 @@ def sync(
     state = load_state()
     worker = cfg["workerUrl"]
     token = cfg["token"]
-    school = Path(cfg["schoolDir"]).expanduser()
+    school = Path(str(cfg["schoolDir"])).expanduser()
     stamp = now or utc_now()
     since = state.get("lastRun") or "1970-01-01T00:00:00Z"
     payload = request_json(f"{worker}/v1/whats-new?since={quote(str(since))}", token, opener=opener)
@@ -176,9 +187,19 @@ def sync(
     uploaded_rows = uploaded.get("uploaded") if isinstance(uploaded, dict) else []
     by_id = {str(row.get("id")): row for row in uploaded_rows if isinstance(row, dict) and row.get("id")}
 
-    candidates = files_from_whats_new(payload if isinstance(payload, dict) else {})
-    if not candidates:
-        candidates = [row for row in by_id.values()]
+    candidates_by_id: dict[str, dict[str, Any]] = {}
+    for row in files_from_whats_new(payload if isinstance(payload, dict) else {}):
+        file_id = str(row.get("id") or "")
+        if file_id:
+            candidates_by_id[file_id] = row
+    for row in by_id.values():
+        file_id = str(row.get("id") or "")
+        if not file_id:
+            continue
+        updated_at = row.get("updatedAt") if isinstance(row.get("updatedAt"), str) else None
+        if file_id not in candidates_by_id and not should_skip(file_id, updated_at, state.get("manifest") or {}):
+            candidates_by_id[file_id] = row
+    candidates = list(candidates_by_id.values())
 
     extract_fn = extract or extract_pdf_text
     downloaded = 0
@@ -202,11 +223,13 @@ def sync(
             display = f"{display}.pdf"
         folder = school / course
         folder.mkdir(parents=True, exist_ok=True)
-        pdf_path = folder / display
+        pdf_path = under_school(school, folder / display)
         body = request_bytes(f"{worker}/v1/files/{quote(file_id)}", token, opener=opener)
+        if not body.startswith(b"%PDF-"):
+            continue
         pdf_path.write_bytes(body)
         text = extract_fn(pdf_path)
-        text_path = pdf_path.with_suffix(".txt")
+        text_path = under_school(school, pdf_path.with_suffix(".txt"))
         text_path.write_text(text + ("\n" if text and not text.endswith("\n") else ""), encoding="utf-8")
         manifest[file_id] = {
             "updatedAt": updated_at,

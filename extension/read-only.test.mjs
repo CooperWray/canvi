@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
-import { canvasList, nextLink, readGet } from "./read-get.js";
+import { canvasList, nextLink, readCanvasFile, readGet } from "./read-get.js";
 import { parseGradescopeAssignments, parseGradescopeCourses } from "./gradescope-collect.js";
+import { alreadyUploaded } from "./upload-state.js";
+import { downloadCanvasPdf } from "./canvas-collect.js";
 
 const extensionDir = new URL(".", import.meta.url);
 
@@ -61,6 +63,61 @@ test("Gradescope parsers read course boxes and assignment scores", () => {
   );
   assert.equal(assignments[0].status, "Submitted");
   assert.equal(assignments[0].score, "10.0");
+});
+
+test("canvasList stops after maxPages and marks the list truncated", async () => {
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls += 1;
+    return new Response(JSON.stringify([{ id: calls }]), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        link: `<https://canvas.ucsb.edu/api/v1/courses?page=${calls + 1}>; rel="next"`,
+      },
+      url: String(url),
+    });
+  };
+  const items = await canvasList("/api/v1/courses?per_page=50", { fetchImpl, maxPages: 2 });
+  assert.equal(items.length, 2);
+  assert.equal(items.truncated, true);
+  assert.equal(calls, 2);
+});
+
+test("canvasList raises rate_limited on HTTP 429", async () => {
+  const fetchImpl = async (url) => new Response("slow down", { status: 429, url: String(url) });
+  await assert.rejects(() => canvasList("/api/v1/courses?per_page=50", { fetchImpl }), { code: "rate_limited" });
+});
+
+test("readCanvasFile accepts a PDF body after a Canvas CDN redirect", async () => {
+  const fetchImpl = async () =>
+    new Response("%PDF-1.1 lecture", {
+      status: 200,
+      headers: { "content-type": "application/pdf" },
+      url: "https://cdn.example/file.pdf",
+    });
+  const response = await readCanvasFile("https://canvas.ucsb.edu/files/41/download?download_frd=1", { fetchImpl });
+  assert.equal(response.status, 200);
+  const bytes = await downloadCanvasPdf(
+    { id: "41", url: "https://canvas.ucsb.edu/files/41/download?download_frd=1" },
+    { fetchImpl },
+  );
+  assert.equal(String.fromCharCode(...bytes.slice(0, 5)), "%PDF-");
+});
+
+test("alreadyUploaded reuploads a file when updatedAt changes", () => {
+  const uploaded = [{ id: "41", updatedAt: "2026-03-01T08:00:00.000Z", size: 12 }];
+  assert.equal(alreadyUploaded({ id: "41", updatedAt: "2026-03-01T08:00:00.000Z", size: 12 }, uploaded), true);
+  assert.equal(alreadyUploaded({ id: "41", updatedAt: "2026-03-04T08:00:00.000Z", size: 12 }, uploaded), false);
+});
+
+test("Gradescope parser finds assignment links outside a table", () => {
+  const assignments = parseGradescopeAssignments(
+    `<a href="/courses/51/assignments/62">Quiz 1</a>`,
+    { id: "51", name: "Biology" },
+  );
+  assert.equal(assignments[0].assignmentId, "62");
+  assert.equal(assignments[0].name, "Quiz 1");
 });
 
 test("extension sources never POST to Canvas or Gradescope", async () => {

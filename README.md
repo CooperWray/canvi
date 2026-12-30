@@ -20,10 +20,11 @@ Keep that value out of git. It is the Worker secret, the extension options token
 
 ### 2. Create free-tier Cloudflare storage and deploy the Worker
 
-Install Wrangler if needed (`npm install -g wrangler`), then log in yourself. From `worker/`:
+Install Wrangler if needed. Log in with Wrangler. Enable R2 on the Cloudflare account. R2 has a free tier. Then run these commands from `worker/`:
 
 ```bash
 cd worker
+npx wrangler login
 npx wrangler kv namespace create SNAPSHOTS
 npx wrangler kv namespace create SNAPSHOTS --preview
 npx wrangler r2 bucket create canvi-files
@@ -37,6 +38,8 @@ npx wrangler deploy
 ```
 
 `wrangler secret put` prompts for the token from step 1. Do not put the token in `wrangler.toml`.
+
+Copy the Worker URL from the deploy output. The URL looks like `https://canvi-bridge.<your-subdomain>.workers.dev`.
 
 These commands stay inside the Workers free plan: one Worker, Workers KV, and one R2 bucket. No paid add-ons.
 
@@ -85,11 +88,13 @@ That writes `~/Library/LaunchAgents/com.canvi.sync.plist` and loads it. The job 
 python3 sync/canvi_sync.py
 ```
 
+`sync/install.sh` needs macOS and `launchctl`. The job uses `/usr/bin/python3` unless you set `CANVI_PYTHON`. Keep Chrome signed in to Canvas and Gradescope so the extension can refresh the Worker before the morning job.
+
 Each new or changed PDF lands in `~/School/<course>/` with a matching `.txt` file. `~/.config/canvi/state.json` keeps the manifest so the same file is not downloaded twice.
 
 ### 5. Connect the MCP endpoint
 
-The Worker serves streamable HTTP MCP at `/mcp`. Every request needs `Authorization: Bearer <token>`.
+The Worker serves streamable HTTP MCP at `/mcp`. Every request needs `Authorization: Bearer <token>`. Clients send JSON-RPC with `POST`. A `GET` to `/mcp` returns 405.
 
 Claude Desktop (`claude_desktop_config.json`):
 

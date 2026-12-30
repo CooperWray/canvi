@@ -77,3 +77,25 @@ test("unknown MCP tools return an error", async () => {
   });
   assert.equal(reply.error.code, -32601);
 });
+
+test("MCP initialize accepts a supported client protocol version", async () => {
+  const reply = await handleMcpMessage(testEnv(), {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "initialize",
+    params: { protocolVersion: "2024-11-05" },
+  });
+  assert.equal(reply.result.protocolVersion, "2024-11-05");
+});
+
+test("MCP initialized notification returns 202 with an empty body", async () => {
+  const response = await handleRequest(
+    authed("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    }),
+    testEnv(),
+  );
+  assert.equal(response.status, 202);
+});

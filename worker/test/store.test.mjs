@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { handleRequest } from "../src/index.js";
-import { readFileIndex, readLatestSnapshot, saveFile, saveSnapshot, whatsNew } from "../src/store.js";
+import { mergePartialSnapshot, readFileIndex, readLatestSnapshot, saveFile, saveSnapshot, whatsNew } from "../src/store.js";
 import { authed, sampleSnapshot, testEnv } from "./helpers.mjs";
 
 test("saving a snapshot stores latest and history", async () => {
@@ -53,4 +53,53 @@ test("whatsNew reports a first snapshot as added records", async () => {
   const result = await whatsNew(env.SNAPSHOTS, "2026-02-01T00:00:00.000Z");
   assert.equal(result.diff.assignments.added.length, 1);
   assert.equal(result.diff.files.added[0].id, "41");
+});
+
+test("PUT /v1/files rejects a body that is not a PDF", async () => {
+  const env = testEnv();
+  const response = await handleRequest(
+    authed("/v1/files/41", {
+      method: "PUT",
+      headers: { "content-type": "application/pdf" },
+      body: "not-a-pdf",
+    }),
+    env,
+  );
+  assert.equal(response.status, 400);
+});
+
+test("PUT /v1/files rejects an oversized Content-Length", async () => {
+  const env = testEnv();
+  const response = await handleRequest(
+    authed("/v1/files/41", {
+      method: "PUT",
+      headers: { "content-type": "application/pdf", "content-length": "20000001" },
+      body: "%PDF-1.1",
+    }),
+    env,
+  );
+  assert.equal(response.status, 413);
+});
+
+test("GET /v1/whats-new rejects a since value that is not a timestamp", async () => {
+  const response = await handleRequest(authed("/v1/whats-new?since=yesterday"), testEnv());
+  assert.equal(response.status, 400);
+});
+
+test("a partial snapshot keeps earlier Gradescope rows and failed course assignments", async () => {
+  const previous = sampleSnapshot();
+  const incoming = sampleSnapshot({
+    capturedAt: "2026-03-02T12:00:00.000Z",
+    partial: true,
+    canvas: {
+      ...previous.canvas,
+      assignments: [],
+      failedCourseIds: ["11"],
+      partial: true,
+    },
+    gradescope: { courses: [], assignments: [], unavailable: true },
+  });
+  const merged = mergePartialSnapshot(previous, incoming);
+  assert.equal(merged.canvas.assignments[0].id, "11:21");
+  assert.equal(merged.gradescope.assignments[0].id, "51:61");
 });
